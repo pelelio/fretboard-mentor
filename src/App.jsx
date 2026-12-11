@@ -1,270 +1,985 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import {
-  AudioLines, ArrowLeftRight, CircleHelp, Guitar, Headphones, Layers3,
-  Music2, Play, Pause, RotateCcw, SlidersHorizontal, Sparkles, Volume2, VolumeX
-} from 'lucide-react'
+  Play, Square, Route, Waves, Sparkles, ChevronLeft, ChevronRight,
+  Gauge, Footprints, Guitar, RectangleHorizontal, RectangleVertical, Crosshair,
+} from "lucide-react";
 
-const NOTES = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B']
-const SHARP_NAMES = NOTES
-const FLAT_NAMES = ['C','D♭','D','E♭','E','F','G♭','G','A♭','A','B♭','B']
-const SCALES = {
-  'Major (Ionian)': [0,2,4,5,7,9,11],
-  'Natural Minor (Aeolian)': [0,2,3,5,7,8,10],
-  'Major Pentatonic': [0,2,4,7,9],
-  'Minor Pentatonic': [0,3,5,7,10],
-  'Blues Scale': [0,3,5,6,7,10],
-  'Dorian': [0,2,3,5,7,9,10],
-  'Mixolydian': [0,2,4,5,7,9,10]
+/* =========================================================================
+   MUSIC THEORY CORE
+   ========================================================================= */
+const LETTERS = ["C", "D", "E", "F", "G", "A", "B"];
+const LETTER_PC = [0, 2, 4, 5, 7, 9, 11];
+const MAJOR_STEPS = [0, 2, 4, 5, 7, 9, 11];
+// Preferred spelling of each parent major key (fewest accidentals)
+const PARENT_NAMES = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
+const INTERVAL = { 0: "1", 1: "b2", 2: "2", 3: "b3", 4: "3", 5: "4", 6: "b5", 7: "5", 8: "b6", 9: "6", 10: "b7", 11: "7" };
+
+const fmt = (s) => s.replace(/##/g, "𝄪").replace(/#/g, "♯").replace(/b/g, "♭");
+const mod12 = (n) => ((n % 12) + 12) % 12;
+
+/** Spell the 7 notes of a major scale with correct letters (one letter per degree). */
+function spellScale(parentPc) {
+  const name = PARENT_NAMES[parentPc];
+  const li = LETTERS.indexOf(name[0]);
+  return MAJOR_STEPS.map((st, i) => {
+    const pc = mod12(parentPc + st);
+    const L = (li + i) % 7;
+    let diff = mod12(pc - LETTER_PC[L]);
+    if (diff > 6) diff -= 12;
+    const acc = { 0: "", 1: "#", 2: "##", "-1": "b", "-2": "bb" }[diff];
+    return { pc, name: LETTERS[L] + acc };
+  });
 }
-const INTERVALS = {
-  'Major (Ionian)': ['1','2','3','4','5','6','7'],
-  'Natural Minor (Aeolian)': ['1','2','b3','4','5','b6','b7'],
-  'Major Pentatonic': ['1','2','3','5','6'],
-  'Minor Pentatonic': ['1','b3','4','5','b7'],
-  'Blues Scale': ['1','b3','4','b5','5','b7'],
-  'Dorian': ['1','2','b3','4','5','6','b7'],
-  'Mixolydian': ['1','2','3','4','5','6','b7']
-}
+
+const MODES = {
+  major: {
+    key: "major", roman: "I", degree: 0, color: "#F59E0B", title: "Major",
+    suffix: "Major", steps: [0, 2, 4, 5, 7, 9, 11], vibe: "Bright · settled · home",
+    signature: "3", sigText: "Major 3rd = the sunshine",
+  },
+  minor: {
+    key: "minor", roman: "vi", degree: 5, color: "#A855F7", title: "Relative Minor",
+    suffix: "Minor", steps: [0, 2, 3, 5, 7, 8, 10], vibe: "Emotional · dark · reflective",
+    signature: "b6", sigText: "♭6 = the sadness",
+  },
+  dorian: {
+    key: "dorian", roman: "ii", degree: 1, color: "#06B6D4", title: "Companion Dorian",
+    suffix: "Dorian", steps: [0, 2, 3, 5, 7, 9, 10], vibe: "Groovy · soulful · cool",
+    signature: "6", sigText: "Natural 6 = the soul",
+  },
+};
+const MODE_KEYS = ["major", "minor", "dorian"];
+
+/** Given a chosen root in a mode, find the parent major key. */
+const parentFromRoot = (mk, rootPc) => mod12(rootPc - MAJOR_STEPS[MODES[mk].degree]);
+
+/** Scale step (0 = root, can exceed 6 or go negative) → semitones above the mode root */
+const stepToSemi = (steps, n) => 12 * Math.floor(n / 7) + steps[((n % 7) + 7) % 7];
+
+/* =========================================================================
+   GUITAR GEOMETRY
+   ========================================================================= */
 const STRINGS = [
-  { name:'E', midi:64 }, { name:'B', midi:59 }, { name:'G', midi:55 },
-  { name:'D', midi:50 }, { name:'A', midi:45 }, { name:'E', midi:40 }
-]
-const clamp = (n,a,b) => Math.max(a,Math.min(b,n))
-const noteName = (midi, preferFlat=false) => (preferFlat ? FLAT_NAMES : SHARP_NAMES)[((midi%12)+12)%12]
-const freq = midi => 440 * Math.pow(2,(midi-69)/12)
-const keyIndex = key => NOTES.indexOf(key)
-const relativeMajor = (root, scale) => (root + (scale === 'Minor Pentatonic' || scale === 'Natural Minor (Aeolian)' ? 3 : 0)) % 12
-const relativeMinor = (root, scale) => (root + 9) % 12
-const chordIntervals = { Am7:[0,3,7,10], D7:[0,4,7,10], Cmaj7:[0,4,7,11], G7:[0,4,7,10], Fmaj7:[0,4,7,11], Dm7:[0,3,7,10], Em7:[0,3,7,10], Gmaj7:[0,4,7,11], C7:[0,4,7,10], F7:[0,4,7,10] }
+  { name: "E", midi: 40, thick: 3.2, wound: true },
+  { name: "A", midi: 45, thick: 2.7, wound: true },
+  { name: "D", midi: 50, thick: 2.2, wound: true },
+  { name: "G", midi: 55, thick: 1.7, wound: true },
+  { name: "B", midi: 59, thick: 1.3, wound: false },
+  { name: "e", midi: 64, thick: 1.0, wound: false },
+];
+const FRETS = Array.from({ length: 16 }, (_, i) => i); // 0 (open) … 15
+const SINGLE_DOTS = [3, 5, 7, 9, 15];
+const BOX_OFFSETS = [0, 3, 5, 7, 10]; // relative to relative-minor root on low E
 
-function App() {
-  const [root, setRoot] = useState('A')
-  const [scale, setScale] = useState('Minor Pentatonic')
-  const [orientation, setOrientation] = useState('horizontal')
-  const [labelMode, setLabelMode] = useState('names')
-  const [box, setBox] = useState('All Neck')
-  const [overlay, setOverlay] = useState(false)
-  const [improv, setImprov] = useState(true)
-  const [groove, setGroove] = useState('Am7 → D7')
-  const [playing, setPlaying] = useState(false)
-  const [volume, setVolume] = useState(0.22)
-  const [activeChord, setActiveChord] = useState(0)
-  const [lastNote, setLastNote] = useState(null)
-  const [showTheory, setShowTheory] = useState(true)
-  const audioRef = useRef(null)
-  const loopRef = useRef(null)
-  const voicesRef = useRef([])
-
-  const rootMidi = keyIndex(root)
-  const intervals = SCALES[scale]
-  const scalePcs = useMemo(() => new Set(intervals.map(i => (rootMidi+i)%12)), [rootMidi, intervals])
-  const relMajor = (rootMidi + (scale.includes('Minor') ? 3 : scale === 'Blues Scale' ? 3 : 0)) % 12
-  const relMinor = (rootMidi + 9) % 12
-  const companionRoot = scale === 'Natural Minor (Aeolian)' || scale === 'Minor Pentatonic' || scale === 'Blues Scale' ? (rootMidi + 3) % 12
-    : scale === 'Dorian' ? (rootMidi + 10) % 12
-    : scale === 'Mixolydian' ? (rootMidi + 5) % 12
-    : relMinor
-  const companionType = scale === 'Natural Minor (Aeolian)' ? 'Major (Ionian)'
-    : scale === 'Major (Ionian)' ? 'Natural Minor (Aeolian)'
-    : scale === 'Minor Pentatonic' ? 'Major Pentatonic'
-    : scale === 'Major Pentatonic' ? 'Minor Pentatonic'
-    : scale === 'Blues Scale' ? 'Major Pentatonic'
-    : scale === 'Dorian' || scale === 'Mixolydian' ? 'Major (Ionian)'
-    : 'Minor Pentatonic'
-  const companionName = noteName(companionRoot)
-  const isMinorMode = scale.includes('Minor') || scale === 'Blues Scale' || scale === 'Dorian'
-  const selectedRootMidi = rootMidi
-
-  const chordSets = useMemo(() => {
-    if (groove === 'Am7 → D7') return [{name:'Am7', root:9, tones:[0,3,7,10]}, {name:'D7',root:2,tones:[0,4,7,10]}]
-    const k = rootMidi
-    return [
-      {name:`${noteName(k)}maj7`,root:k,tones:[0,4,7,11]},
-      {name:`${noteName((k+9)%12)}m7`,root:(k+9)%12,tones:[0,3,7,10]},
-      {name:`${noteName((k+5)%12)}maj7`,root:(k+5)%12,tones:[0,4,7,11]},
-      {name:`${noteName((k+7)%12)}7`,root:(k+7)%12,tones:[0,4,7,10]}
-    ]
-  }, [groove,rootMidi])
-  const currentChord = chordSets[activeChord % chordSets.length]
-  const targetPcs = new Set(currentChord.tones.map(i => (currentChord.root+i)%12))
-
-  useEffect(() => {
-    if (!playing) { clearInterval(loopRef.current); return }
-    loopRef.current = setInterval(() => setActiveChord(v => (v+1)%chordSets.length), 2200)
-    return () => clearInterval(loopRef.current)
-  }, [playing, chordSets.length])
-
-  useEffect(() => {
-    if (playing) playChord(chordSets[activeChord % chordSets.length])
-  }, [activeChord, playing])
-
-  useEffect(() => () => {
-    clearInterval(loopRef.current)
-    voicesRef.current.forEach(v => { try { v.stop() } catch {} })
-    if (audioRef.current) audioRef.current.close()
-  }, [])
-
-  function getAudio() {
-    if (!audioRef.current) {
-      const Ctx = window.AudioContext || window.webkitAudioContext
-      if (!Ctx) return null
-      audioRef.current = new Ctx()
+/** Best place to play a pitch near a given fret. */
+function locate(midi, center) {
+  let best = null;
+  STRINGS.forEach((st, s) => {
+    const f = midi - st.midi;
+    if (f >= 0 && f <= 15) {
+      const d = Math.abs(f - center);
+      if (!best || d < best.d) best = { s, f, d };
     }
-    if (audioRef.current.state === 'suspended') audioRef.current.resume()
-    return audioRef.current
-  }
-
-  function pluck(midi, velocity=1, duration=1.5) {
-    const ctx = getAudio()
-    if (!ctx) return
-    const now = ctx.currentTime
-    const out = ctx.createGain()
-    out.gain.setValueAtTime(0.0001, now)
-    out.gain.exponentialRampToValueAtTime(Math.max(0.001,volume*velocity), now+0.008)
-    out.gain.exponentialRampToValueAtTime(0.0001, now+duration)
-    out.connect(ctx.destination)
-    // A small harmonic stack gives a bright, plucked-string character.
-    ;[1,2,3,4].forEach((harmonic,i) => {
-      const osc = ctx.createOscillator(), gain = ctx.createGain()
-      osc.type = i === 0 ? 'triangle' : 'sine'
-      osc.frequency.value = freq(midi)*harmonic
-      gain.gain.value = [1,0.28,0.12,0.045][i]
-      osc.connect(gain); gain.connect(out)
-      osc.start(now); osc.stop(now+duration+0.03)
-    })
-    setLastNote(`${noteName(midi)} · ${Math.round(freq(midi))} Hz`)
-  }
-
-  function playChord(chord) {
-    chord.tones.forEach((tone,i) => pluck(48+chord.root+tone, 0.28, 1.8))
-  }
-  function togglePlay() {
-    getAudio()
-    if (!playing) { setActiveChord(0); setPlaying(true); playChord(chordSets[0]) }
-    else setPlaying(false)
-  }
-
-  const boxFretRange = box === 'All Neck' ? [0,15] : (() => {
-    const n = Number(box.replace('Box ',''))
-    return [Math.max(0,(n-1)*3), Math.min(15,(n-1)*3+5)]
-  })()
-
-  function getCell(stringIndex, fret) {
-    const midi = STRINGS[stringIndex].midi + fret
-    const pc = midi % 12
-    const inScale = scalePcs.has(pc)
-    const inCompanion = overlay && new Set(SCALES[companionType].map(i => (companionRoot+i)%12)).has(pc)
-    const isRoot = pc === rootMidi
-    const isCompRoot = pc === companionRoot
-    const isTarget = targetPcs.has(pc)
-    const visible = fret >= boxFretRange[0] && fret <= boxFretRange[1]
-    return {midi,pc,inScale,inCompanion,isRoot,isCompRoot,isTarget,visible}
-  }
-
-  function cellColor(c) {
-    if (improv && c.inScale && !c.isTarget) return 'dim'
-    if (improv && c.isTarget) return 'target'
-    if (c.isRoot) return 'root'
-    if (overlay && c.isCompRoot) return 'comp-root'
-    if (c.inScale) return 'scale'
-    if (c.inCompanion) return 'companion'
-    return 'none'
-  }
-
-  const theoryTitle = scale.includes('Minor')
-    ? `${root} ${scale} shares its notes with ${companionName} Major Pentatonic.`
-    : `${root} ${scale} is built around ${root} as its home note.`
-  const theoryText = scale === 'Minor Pentatonic'
-    ? `${root} minor pentatonic and ${companionName} major pentatonic contain the same five pitch classes. The difference is which note feels resolved: ${root} is home in minor; ${companionName} is home in major.`
-    : scale === 'Natural Minor (Aeolian)'
-    ? `${root} natural minor is the 6th mode of its relative major, ${noteName((rootMidi+3)%12)} major. They share a key signature, but the tonal center changes the sound.`
-    : `Hear the scale against its root, then notice how its characteristic intervals create its mood. ${companionName} is the relative companion shown for comparison.`
-  const tip = improv
-    ? `Over ${currentChord.name}, aim for its chord tones: ${currentChord.tones.map(i=>noteName((currentChord.root+i)%12)).join(', ')}. Try landing on the 3rd or 7th as the chord changes, then resolve to the root.`
-    : `Phrase with intention: start on ${root}, leave a little space, and use repeated motifs. Try ending a phrase on a stable chord tone rather than always running the scale.`
-
-  const fretNumbers = Array.from({length:16},(_,i)=>i)
-  const strings = STRINGS
-
-  return <div className="app-shell">
-    <header className="topbar">
-      <div className="brand"><div className="brand-icon"><Guitar size={21}/></div><div><div className="brand-name">FRETBOARD <span>MENTOR</span></div><div className="brand-sub">SEE IT · HEAR IT · FEEL IT</div></div></div>
-      <div className="top-status"><span className="live-dot"/><span>INTERACTIVE PRACTICE</span></div>
-    </header>
-
-    <main className="main">
-      <section className="hero-row">
-        <div><div className="eyebrow"><Sparkles size={13}/> YOUR PERSONAL GUITAR WORKBENCH</div><h1>Find your <em>sound.</em></h1><p className="hero-copy">Explore the neck. Connect the scales. Play with purpose.</p></div>
-        <div className="now-playing">{lastNote ? <><span className="tiny-label">LAST NOTE PLAYED</span><strong>{lastNote}</strong></> : <><span className="tiny-label">TUNING</span><strong> E A D G B E </strong></>}</div>
-      </section>
-
-      <section className="control-panel panel">
-        <div className="panel-heading"><div className="section-kicker"><SlidersHorizontal size={14}/> SCALE EXPLORER</div><span className="pill">15 FRETS · STANDARD TUNING</span></div>
-        <div className="control-grid">
-          <label className="control"><span>ROOT NOTE</span><select value={root} onChange={e=>setRoot(e.target.value)}>{NOTES.map(n=><option key={n}>{n}</option>)}</select></label>
-          <label className="control scale-select"><span>SCALE / MODE</span><select value={scale} onChange={e=>setScale(e.target.value)}>{Object.keys(SCALES).map(n=><option key={n}>{n}</option>)}</select></label>
-          <label className="control"><span>POSITION FILTER</span><select value={box} onChange={e=>setBox(e.target.value)}>{['All Neck','Box 1','Box 2','Box 3','Box 4','Box 5'].map(n=><option key={n}>{n}</option>)}</select></label>
-        </div>
-        <div className="control-bottom">
-          <div className="seg-wrap"><span className="micro-label">NOTE DISPLAY</span><div className="segmented">{[['names','Names'],['intervals','Intervals'],['dots','Dots']].map(([v,l])=><button key={v} className={labelMode===v?'selected':''} onClick={()=>setLabelMode(v)}>{l}</button>)}</div></div>
-          <div className="seg-wrap"><span className="micro-label">NECK ORIENTATION</span><div className="segmented"><button className={orientation==='horizontal'?'selected':''} onClick={()=>setOrientation('horizontal')}>↔ Horizontal</button><button className={orientation==='vertical'?'selected':''} onClick={()=>setOrientation('vertical')}>↕ Vertical</button></div></div>
-        </div>
-      </section>
-
-      <section className="fretboard-panel panel">
-        <div className="fretboard-head"><div><div className="section-kicker"><Guitar size={14}/> THE FRETBOARD</div><div className="subheading">{root} {scale} <span>·</span> {box}</div></div><div className="neck-actions"><button className={`mini-toggle ${overlay?'active':''}`} onClick={()=>setOverlay(v=>!v)}><Layers3 size={14}/> Compare</button><button className={`mini-toggle ${improv?'active':''}`} onClick={()=>setImprov(v=>!v)}><Sparkles size={14}/> Target mode</button></div></div>
-        <div className={`neck-wrap ${orientation==='vertical'?'vertical-neck':''}`}>
-          {orientation==='horizontal' ? <div className="neck-horizontal">
-            <div className="string-labels">{strings.map((s,i)=><div key={i}>{s.name}</div>)}</div>
-            <div className="neck-grid">
-              <div className="fret-numbers">{fretNumbers.map(f=><div key={f}>{f===0?'OPEN':f}</div>)}</div>
-              <div className="strings-area">
-                {strings.map((s,si)=><div className="string-row" key={si}><div className="string-line" style={{height:`${1.2+si*.45}px`}}/>{fretNumbers.map(f=>{const c=getCell(si,f),color=cellColor(c),active=c.visible&&(c.inScale||c.inCompanion||c.isTarget);let label=labelMode==='names'?noteName(c.midi):labelMode==='intervals'?(c.isRoot?'1':INTERVALS[scale][intervals.indexOf((c.pc-rootMidi+12)%12)]||'') : '';return <button key={f} aria-label={`${noteName(c.midi)} string ${s.name} fret ${f}`} className={`note-cell ${color} ${!c.visible?'outside':''} ${!active?'empty':''}`} onClick={()=>pluck(c.midi)}>{active&&labelMode!=='dots'?<span>{label||noteName(c.midi)}</span>:active&&labelMode==='dots'?<i/>:null}</button>})}</div>)}
-                <div className="marker-row">{fretNumbers.map(f=><div key={f}>{[3,5,7,9,12,15].includes(f)?<i className={f===12?'double':''}/>:null}</div>)}</div>
-              </div>
-            </div>
-          </div> : <div className="neck-vertical">
-            <div className="vertical-fret-labels">{strings.map(s=><div key={s.midi}>{s.name}</div>)}</div>
-            <div className="vertical-neck-grid">
-              {fretNumbers.map(f=><div className="vertical-fret-col" key={f}><span className="vertical-fret-num">{f===0?'OPEN':f}</span>{strings.map((s,si)=>{const c=getCell(si,f),color=cellColor(c),active=c.visible&&(c.inScale||c.inCompanion||c.isTarget),label=labelMode==='names'?noteName(c.midi):labelMode==='intervals'?(c.isRoot?'1':INTERVALS[scale][intervals.indexOf((c.pc-rootMidi+12)%12)]||''):'';return <button key={si} className={`note-cell ${color} ${!c.visible?'outside':''} ${!active?'empty':''}`} onClick={()=>pluck(c.midi)} aria-label={`${noteName(c.midi)} fret ${f}`}>{active&&labelMode!=='dots'?<span>{label||noteName(c.midi)}</span>:active?<i/>:null}</button>})}{[3,5,7,9,12,15].includes(f)&&<b className="vertical-marker"/>}</div>)}
-            </div>
-          </div>}
-        </div>
-        <div className="legend">
-          <span><i className="legend-dot gold"/> Root</span><span><i className="legend-dot blue"/> Scale tone</span><span><i className="legend-dot green"/> Chord tone / target</span>{overlay&&<span><i className="legend-dot purple"/> Companion root</span>}
-          <span className="legend-hint">Tap any position to hear it</span>
-        </div>
-      </section>
-
-      <section className="lower-grid">
-        <div className="panel companion-panel">
-          <div className="section-kicker"><ArrowLeftRight size={14}/> RELATIVE COMPANION</div>
-          <div className="companion-cards">
-            <div className={`comp-card ${isMinorMode?'current':''}`}><span className="micro-label">CURRENT HOME</span><strong>{root} <small>{scale.includes('Pentatonic')?'Minor Pent.':scale.includes('Minor')?'Minor':'Scale'}</small></strong><span className="card-caption">Tonal center</span></div>
-            <div className="bridge"><ArrowLeftRight size={19}/><span>SAME NOTES*</span></div>
-            <div className="comp-card companion"><span className="micro-label">COMPANION</span><strong>{companionName} <small>{companionType==='Major Pentatonic'?'Major Pent.':'Relative Minor'}</small></strong><span className="card-caption">Shift the home note</span></div>
-          </div>
-          <p className="footnote">* Exact shared-note relationship is guaranteed for the major/minor pentatonic pair. Other scale types show the relative-key reference.</p>
-          <button className="text-action" onClick={()=>{setRoot(companionName);setScale(companionType)}}>Explore {companionName} {companionType} <span>→</span></button>
-        </div>
-
-        <div className="panel coach-panel">
-          <div className="coach-head"><div className="section-kicker"><CircleHelp size={14}/> MINI-COACH</div><button className="icon-button" onClick={()=>setShowTheory(v=>!v)}>{showTheory?'−':'+'}</button></div>
-          {showTheory&&<><h3>The theory link</h3><p>{theoryText}</p><div className="coach-divider"/><h3><Sparkles size={14}/> Improv tip</h3><p>{tip}</p></>}
-        </div>
-      </section>
-
-      <section className="panel groove-panel">
-        <div className="groove-left"><div className="section-kicker"><Headphones size={14}/> BACKING GROOVE</div><h2>Play over the changes.</h2><p>Follow the chord tones as the harmony moves.</p><label className="control groove-select"><span>PROGRESSION</span><select value={groove} onChange={e=>{setGroove(e.target.value);setActiveChord(0)}}><option>Am7 → D7</option><option>I – vi – IV – V</option></select></label></div>
-        <div className="groove-right">
-          <div className="chord-track">{chordSets.map((c,i)=><div key={i} className={`chord-chip ${activeChord===i?'current':''}`}><span>{String(i+1).padStart(2,'0')}</span><strong>{c.name}</strong></div>)}</div>
-          <div className="groove-controls"><button className="play-button" onClick={togglePlay}>{playing?<Pause size={18} fill="currentColor"/>:<Play size={18} fill="currentColor"/>}{playing?'Pause groove':'Start groove'}</button><div className="volume-control"><Volume2 size={16}/><input type="range" min="0.04" max="0.5" step="0.01" value={volume} onChange={e=>setVolume(Number(e.target.value))}/></div></div>
-          <div className="groove-note"><AudioLines size={14}/>{playing?`Now targeting ${currentChord.name} · ${currentChord.tones.map(i=>noteName((currentChord.root+i)%12)).join(' · ')}`:'Press play to hear the synthesized chord loop'}</div>
-        </div>
-      </section>
-      <footer><span>FRETBOARD MENTOR</span><span>Built for curious guitarists · Standard tuning · E A D G B E</span></footer>
-    </main>
-  </div>
+  });
+  return best ? { s: best.s, f: best.f } : { s: 0, f: 0 };
 }
 
-export default App
+/* =========================================================================
+   AUDIO ENGINE (Web Audio · Karplus-Strong plucked string + warm pad drone)
+   ========================================================================= */
+class GuitarAudio {
+  constructor() {
+    this.ctx = null;
+    this.master = null;
+    this.cache = new Map();
+    this.voices = new Set();
+  }
+  ensure() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AC();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.9;
+      const comp = this.ctx.createDynamicsCompressor();
+      comp.threshold.value = -14;
+      comp.ratio.value = 4;
+      this.master.connect(comp);
+      comp.connect(this.ctx.destination);
+    }
+    if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
+    return this.ctx;
+  }
+  /** iOS Safari: must start a sound inside a user gesture once. */
+  unlock() {
+    const ctx = this.ensure();
+    const b = ctx.createBuffer(1, 1, 22050);
+    const s = ctx.createBufferSource();
+    s.buffer = b;
+    s.connect(ctx.destination);
+    s.start(0);
+    return ctx.state === "running";
+  }
+  stringBuffer(midi) {
+    if (this.cache.has(midi)) return this.cache.get(midi);
+    const ctx = this.ctx;
+    const sr = ctx.sampleRate;
+    const f = 440 * Math.pow(2, (midi - 69) / 12);
+    const N = Math.max(2, Math.floor(sr / f - 0.5));
+    const len = Math.floor(sr * 2.6);
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    let prev = 0;
+    for (let i = 0; i < N; i++) {
+      prev = 0.62 * (Math.random() * 2 - 1) + 0.38 * prev; // softened pick noise
+      d[i] = prev * 0.75;
+    }
+    const decay = 0.9972;
+    for (let i = N; i < len; i++) {
+      const a = d[i - N];
+      const b = i - N - 1 >= 0 ? d[i - N - 1] : 0;
+      d[i] = decay * 0.5 * (a + b);
+    }
+    const fade = Math.floor(sr * 0.08);
+    for (let i = 0; i < fade; i++) d[len - 1 - i] *= i / fade;
+    // loop length N + 0.5 samples → correct pitch exactly via playbackRate
+    const entry = { buf, rate: (f * (N + 0.5)) / sr };
+    this.cache.set(midi, entry);
+    return entry;
+  }
+  track(g, srcs) {
+    const v = { g, srcs };
+    this.voices.add(v);
+    srcs[srcs.length - 1].onended = () => this.voices.delete(v);
+  }
+  pluck(midi, when, level = 0.8) {
+    const ctx = this.ensure();
+    const t = Math.max(ctx.currentTime, when ?? ctx.currentTime);
+    const { buf, rate } = this.stringBuffer(midi);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 4500;
+    const body = ctx.createBiquadFilter(); // a touch of wooden body resonance
+    body.type = "peaking";
+    body.frequency.value = 220;
+    body.gain.value = 3;
+    const g = ctx.createGain();
+    g.gain.value = level;
+    src.connect(lp).connect(body).connect(g).connect(this.master);
+    src.start(t);
+    this.track(g, [src]);
+  }
+  drone(midis, when, dur, level = 0.085) {
+    const ctx = this.ensure();
+    const t0 = Math.max(ctx.currentTime, when);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(level, t0 + 0.35);
+    g.gain.setValueAtTime(level, t0 + Math.max(0.4, dur - 0.6));
+    g.gain.linearRampToValueAtTime(0, t0 + dur);
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 1000;
+    lp.Q.value = 0.4;
+    lp.connect(g).connect(this.master);
+    const srcs = [];
+    midis.forEach((m) => {
+      const fq = 440 * Math.pow(2, (m - 69) / 12);
+      [["triangle", 0.6, -4], ["sawtooth", 0.22, 6]].forEach(([type, amp, det]) => {
+        const o = ctx.createOscillator();
+        o.type = type;
+        o.frequency.value = fq;
+        o.detune.value = det;
+        const og = ctx.createGain();
+        og.gain.value = amp;
+        o.connect(og).connect(lp);
+        o.start(t0);
+        o.stop(t0 + dur + 0.05);
+        srcs.push(o);
+      });
+    });
+    this.track(g, srcs);
+  }
+  stopAll() {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.voices.forEach(({ g, srcs }) => {
+      try {
+        g.gain.cancelScheduledValues(now);
+        g.gain.setValueAtTime(g.gain.value, now);
+        g.gain.linearRampToValueAtTime(0, now + 0.05);
+        srcs.forEach((s) => s.stop(now + 0.06));
+      } catch (e) { /* already stopped */ }
+    });
+    this.voices.clear();
+  }
+}
+const audio = new GuitarAudio();
+
+/* =========================================================================
+   LICKS & EXAMPLES (written in scale steps → correct in all 12 keys)
+   ========================================================================= */
+const LICKS = {
+  major: { name: "Sunny resolve", steps: [2, 4, 5, 7, 5, 4, 2, 0], beats: [0.5, 0.5, 0.5, 1, 0.5, 0.5, 0.5, 1.5] },
+  minor: { name: "Bittersweet sigh", steps: [4, 5, 4, 2, 1, 2, 0], beats: [0.5, 0.5, 1, 0.5, 0.5, 0.5, 2] },
+  dorian: { name: "Soulful 6th groove", steps: [0, 2, 3, 5, 4, 5, 2, 0], beats: [0.5, 0.5, 0.5, 1, 0.5, 1, 0.5, 1.5] },
+};
+// Same melodic shape for all three moods: 1 – 3 – 5 – 6 – 5 – 3 – 2 – 1
+const FEEL_STEPS = [0, 2, 4, 5, 4, 2, 1, 0];
+const FEEL_DURS = [0.45, 0.45, 0.45, 0.6, 0.45, 0.45, 0.45, 0.9];
+
+/* =========================================================================
+   APP
+   ========================================================================= */
+export default function App() {
+  const [parentPc, setParentPc] = useState(0);
+  const [pickBy, setPickBy] = useState("major");
+  const [activeMode, setActiveMode] = useState("major");
+  const [labelMode, setLabelMode] = useState("notes");
+  const [orientation, setOrientation] = useState(() =>
+    typeof window !== "undefined" && window.innerWidth < 640 ? "v" : "h"
+  );
+  const [box, setBox] = useState(0);
+  const [allRoots, setAllRoots] = useState(false);
+  const [playing, setPlaying] = useState(null);
+  const [trail, setTrail] = useState(() => new Set());
+  const [targets, setTargets] = useState(null);
+  const [feelMode, setFeelMode] = useState(null);
+  const [nowPlaying, setNowPlaying] = useState(null);
+  const [slow, setSlow] = useState(false);
+  const [stepMode, setStepMode] = useState(false);
+  const [lickIdx, setLickIdx] = useState(-1);
+  const [ripples, setRipples] = useState([]);
+  const [audioReady, setAudioReady] = useState(false);
+  const timers = useRef([]);
+  const rippleId = useRef(0);
+
+  /* ---------- iOS audio unlock on first touch ---------- */
+  useEffect(() => {
+    const unlock = () => {
+      if (audio.unlock()) setAudioReady(true);
+      setTimeout(() => {
+        if (audio.ctx && audio.ctx.state === "running") {
+          setAudioReady(true);
+          ["touchend", "pointerdown", "click", "keydown"].forEach((e) =>
+            document.removeEventListener(e, unlock, true)
+          );
+        }
+      }, 50);
+    };
+    ["touchend", "pointerdown", "click", "keydown"].forEach((e) =>
+      document.addEventListener(e, unlock, true)
+    );
+    return () =>
+      ["touchend", "pointerdown", "click", "keydown"].forEach((e) =>
+        document.removeEventListener(e, unlock, true)
+      );
+  }, []);
+
+  /* ---------- theory derived from the parent key ---------- */
+  const scale = useMemo(() => spellScale(parentPc), [parentPc]);
+  const scalePcs = useMemo(() => new Set(scale.map((n) => n.pc)), [scale]);
+  const nameOf = useMemo(() => Object.fromEntries(scale.map((n) => [n.pc, n.name])), [scale]);
+  const rootOf = useCallback((mk) => scale[MODES[mk].degree].pc, [scale]);
+  const keyName = (mk) => `${fmt(scale[MODES[mk].degree].name)} ${MODES[mk].suffix}`;
+
+  const shownMode = feelMode || activeMode;
+  const rootPc = rootOf(shownMode);
+  const M = MODES[shownMode];
+
+  /* ---------- Box positions ---------- */
+  const boxRange = useCallback(
+    (k) => {
+      const rMinor = mod12(scale[5].pc - 4); // relative-minor root fret on low E
+      const start = rMinor + BOX_OFFSETS[k - 1];
+      let lo = start - 1, hi = start + 3;
+      if (hi > 15) { lo -= 12; hi -= 12; }
+      if (lo < 0) lo = 0;
+      return [lo, hi];
+    },
+    [scale]
+  );
+  const range = box ? boxRange(box) : null;
+
+  /* ---------- playback helpers ---------- */
+  const at = (sec, fn) => timers.current.push(setTimeout(fn, sec * 1000));
+  const stopAll = useCallback(() => {
+    timers.current.forEach(clearTimeout);
+    timers.current = [];
+    audio.stopAll();
+    setPlaying(null);
+    setTargets(null);
+    setFeelMode(null);
+    setNowPlaying(null);
+    setLickIdx(-1);
+    setTrail(new Set());
+  }, []);
+  const light = (pos) => {
+    setPlaying(pos);
+    setTrail((prev) => new Set(prev).add(`${pos.s}-${pos.f}`));
+  };
+
+  useEffect(() => { stopAll(); }, [parentPc, activeMode, stopAll]);
+  useEffect(() => () => stopAll(), [stopAll]);
+
+  const speed = slow ? 0.7 : 1;
+
+  /* ---------- scale path (one position, up & down) ---------- */
+  const scalePath = useMemo(() => {
+    const rp = rootOf(activeMode);
+    let lo, hi;
+    if (box) [lo, hi] = boxRange(box);
+    else {
+      const ra = mod12(rp - 4);
+      lo = Math.max(0, ra - 1);
+      hi = ra + 3;
+    }
+    const notes = [];
+    STRINGS.forEach((st, s) => {
+      for (let f = lo; f <= hi; f++) {
+        const midi = st.midi + f;
+        if (scalePcs.has(midi % 12)) notes.push({ s, f, midi });
+      }
+    });
+    notes.sort((a, b) => a.midi - b.midi || a.s - b.s);
+    const uniq = notes.filter((n, i) => i === 0 || n.midi !== notes[i - 1].midi);
+    const first = uniq.findIndex((n) => n.midi % 12 === rp);
+    let last = -1;
+    uniq.forEach((n, i) => { if (n.midi % 12 === rp) last = i; });
+    const up = first >= 0 && last > first ? uniq.slice(first, last + 1) : uniq;
+    return [...up, ...up.slice(0, -1).reverse()];
+  }, [activeMode, box, boxRange, rootOf, scalePcs]);
+
+  /* ---------- lick positions for the selected mood ---------- */
+  const lick = useMemo(() => {
+    const L = LICKS[activeMode];
+    const Mo = MODES[activeMode];
+    const rp = rootOf(activeMode);
+    const lroot = 50 + mod12(rp - 2); // D3 … C#4
+    const center = locate(lroot, 6).f + 1;
+    return {
+      ...L,
+      notes: L.steps.map((st) => {
+        const semi = stepToSemi(Mo.steps, st);
+        const midi = lroot + semi;
+        return { midi, semi, ...locate(midi, center) };
+      }),
+      lroot,
+    };
+  }, [activeMode, rootOf]);
+
+  const triadOf = (mk, bassMidi) => {
+    const m = MODES[mk];
+    return [bassMidi, bassMidi + 7, bassMidi + 12, bassMidi + 12 + m.steps[2]];
+  };
+
+  /* ---------- 1. Play scale & highlight path ---------- */
+  const playScale = () => {
+    stopAll();
+    const ctx = audio.ensure();
+    const base = ctx.currentTime + 0.12;
+    const step = 0.3 / speed;
+    setNowPlaying("scale");
+    scalePath.forEach((n, i) => {
+      const t = i * step;
+      audio.pluck(n.midi, base + t, i === 0 || i === scalePath.length - 1 ? 0.9 : 0.75);
+      at(t + 0.12, () => light(n));
+    });
+    at(scalePath.length * step + 0.7, () => { setPlaying(null); setNowPlaying(null); });
+  };
+
+  /* ---------- 2. Feel comparison ---------- */
+  const playFeel = () => {
+    stopAll();
+    const ctx = audio.ensure();
+    const base = ctx.currentTime + 0.12;
+    const SEG = 4.6;
+    setNowPlaying("feel");
+    MODE_KEYS.forEach((mk, k) => {
+      const m = MODES[mk];
+      const rp = rootOf(mk);
+      const t0 = k * SEG;
+      const triad = new Set([rp, mod12(rp + m.steps[2]), mod12(rp + 7)]);
+      audio.drone(triadOf(mk, 40 + mod12(rp - 4)), base + t0, SEG - 0.1);
+      at(t0 + 0.1, () => {
+        setFeelMode(mk);
+        setTargets(triad);
+        setTrail(new Set());
+      });
+      const mroot = 52 + mod12(rp - 4);
+      const center = locate(mroot, 7).f + 1;
+      let t = t0 + 0.3;
+      FEEL_STEPS.forEach((st, i) => {
+        const midi = mroot + stepToSemi(m.steps, st);
+        const pos = locate(midi, center);
+        audio.pluck(midi, base + t, 0.8);
+        at(t + 0.12, () => light(pos));
+        t += FEEL_DURS[i];
+      });
+    });
+    at(3 * SEG + 0.3, () => {
+      setFeelMode(null);
+      setTargets(null);
+      setPlaying(null);
+      setNowPlaying(null);
+    });
+  };
+
+  /* ---------- 3. Improv lick ---------- */
+  const lickDrone = (when, dur) => {
+    const rp = rootOf(activeMode);
+    audio.drone(triadOf(activeMode, 40 + mod12(rp - 4)), when, dur, 0.07);
+  };
+  const playLick = () => {
+    stopAll();
+    const ctx = audio.ensure();
+    const base = ctx.currentTime + 0.15;
+    const beat = 0.36 / speed;
+    const total = lick.beats.reduce((a, b) => a + b, 0) * beat;
+    setNowPlaying("lick");
+    lickDrone(base, total + 1.2);
+    let t = 0.35;
+    lick.notes.forEach((n, i) => {
+      audio.pluck(n.midi, base + t, 0.85);
+      at(t + 0.15, () => { light(n); setLickIdx(i); });
+      t += lick.beats[i] * beat;
+    });
+    at(t + 1.4, () => { setPlaying(null); setNowPlaying(null); setLickIdx(-1); });
+  };
+  const stepLick = (dir) => {
+    timers.current.forEach(clearTimeout);
+    timers.current = [];
+    const len = lick.notes.length;
+    const i = lickIdx < 0 ? (dir > 0 ? 0 : len - 1) : (lickIdx + dir + len) % len;
+    const n = lick.notes[i];
+    const ctx = audio.ensure();
+    if (i === 0) setTrail(new Set());
+    lickDrone(ctx.currentTime, 1.8);
+    audio.pluck(n.midi, ctx.currentTime + 0.02, 0.85);
+    light(n);
+    setLickIdx(i);
+    setNowPlaying("step");
+  };
+
+  /* ---------- fretboard tap ---------- */
+  const tap = (s, f) => {
+    const midi = STRINGS[s].midi + f;
+    audio.pluck(midi, undefined, 0.85);
+    const id = ++rippleId.current;
+    setRipples((r) => [...r, { id, s, f }]);
+    setTimeout(() => setRipples((r) => r.filter((x) => x.id !== id)), 650);
+  };
+
+  /* ---------- key picker ---------- */
+  const pickRoot = (rootPcPicked) => {
+    setParentPc(parentFromRoot(pickBy, rootPcPicked));
+    setActiveMode(pickBy);
+  };
+  const pickerRoots = useMemo(
+    () =>
+      FRETS.slice(0, 12).map((pc) => {
+        const par = parentFromRoot(pickBy, pc);
+        const nm = spellScale(par)[MODES[pickBy].degree].name;
+        return { pc, label: fmt(nm), selected: par === parentPc && rootOf(pickBy) === pc };
+      }),
+    [pickBy, parentPc, rootOf]
+  );
+
+  /* ---------- node rendering ---------- */
+  const rootRing = { [rootOf("major")]: MODES.major.color, [rootOf("minor")]: MODES.minor.color, [rootOf("dorian")]: MODES.dorian.color };
+
+  const renderNode = (s, f) => {
+    const midi = STRINGS[s].midi + f;
+    const pc = midi % 12;
+    const isPlay = playing && playing.s === s && playing.f === f;
+    const rip = ripples.filter((r) => r.s === s && r.f === f);
+    const ripEls = rip.map((r) => (
+      <span key={r.id} className="stm-ripple" style={{ borderColor: scalePcs.has(pc) ? M.color : "#e2e8f0" }} />
+    ));
+    if (!scalePcs.has(pc)) {
+      return (
+        <>
+          {ripEls}
+          {rip.length > 0 && <span className="stm-ghost">{fmt(PARENT_NAMES[pc])}</span>}
+        </>
+      );
+    }
+    const iv = INTERVAL[mod12(pc - rootPc)];
+    const isRoot = pc === rootPc;
+    const isChord = iv === "3" || iv === "b3" || iv === "5";
+    const inBox = !range || (f >= range[0] && f <= range[1]);
+    const onTrail = trail.has(`${s}-${f}`);
+    const isTarget = targets && targets.has(pc);
+
+    let label = "";
+    if (labelMode === "notes") label = fmt(nameOf[pc]);
+    else if (labelMode === "intervals") label = fmt(iv);
+    else if (labelMode === "fingers" && range && inBox) label = f === 0 ? "O" : String(Math.max(1, Math.min(4, f - range[0])));
+
+    const shadows = [];
+    let bg, fg, border;
+    if (isRoot) {
+      bg = M.color; fg = "#0b0b0f"; border = M.color;
+      shadows.push(`0 0 14px ${M.color}aa`);
+    } else if (isChord) {
+      bg = `${M.color}38`; fg = "#fff"; border = M.color;
+    } else {
+      bg = "rgba(15,18,26,0.88)"; fg = "#e2e8f0"; border = "rgba(203,213,225,0.55)";
+    }
+    if (allRoots && rootRing[pc]) shadows.unshift(`0 0 0 2px #0b0d12, 0 0 0 4.5px ${rootRing[pc]}`);
+    if (onTrail && !isPlay) shadows.unshift(`0 0 0 2px ${M.color}`);
+    if (isPlay) {
+      bg = "#fff"; fg = "#0b0b0f";
+      shadows.length = 0;
+      shadows.push(`0 0 0 3px ${M.color}`, `0 0 22px 4px ${M.color}`);
+    }
+    return (
+      <>
+        {ripEls}
+        <span
+          className={`stm-node ${isTarget && !isPlay ? "stm-target" : ""}`}
+          style={{
+            background: bg, color: fg, borderColor: border,
+            boxShadow: shadows.join(", ") || "none",
+            opacity: inBox || isPlay ? 1 : 0.16,
+            transform: isPlay ? "scale(1.28)" : "scale(1)",
+            "--glow": M.color,
+            zIndex: isPlay ? 5 : 2,
+          }}
+        >
+          {label}
+        </span>
+      </>
+    );
+  };
+
+  /* ---------- UI bits ---------- */
+  const Seg = ({ options, value, onChange, small }) => (
+    <div className="flex rounded-xl bg-white/5 p-1 ring-1 ring-white/10">
+      {options.map((o) => (
+        <button
+          key={o.v}
+          onClick={() => onChange(o.v)}
+          className={`flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 font-semibold transition ${small ? "text-xs" : "text-sm"} ${
+            value === o.v ? "bg-white text-slate-900 shadow" : "text-slate-300 hover:text-white"
+          }`}
+        >
+          {o.icon}
+          {o.l}
+        </button>
+      ))}
+    </div>
+  );
+
+  const shownRotation = useMemo(() => {
+    const i = MODES[shownMode].degree;
+    return [...scale.slice(i), ...scale.slice(0, i)];
+  }, [scale, shownMode]);
+
+  const busy = !!nowPlaying && nowPlaying !== "step";
+
+  return (
+    <div className="min-h-screen w-full overflow-x-hidden bg-[#0b0d12] text-slate-100" style={{ fontFamily: "'Inter', system-ui, -apple-system, sans-serif" }}>
+      <style>{CSS}</style>
+      <div className="mx-auto max-w-6xl px-3 pb-16 pt-5 sm:px-6">
+        {/* Header */}
+        <header className="mb-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="grid h-11 w-11 place-items-center rounded-2xl bg-gradient-to-br from-amber-500 via-purple-500 to-cyan-500">
+              <Guitar size={22} className="text-white" />
+            </div>
+            <div>
+              <h1 className="text-xl font-extrabold leading-tight sm:text-2xl">Scale Triangle Mentor</h1>
+              <p className="text-xs text-slate-400 sm:text-sm">One set of notes · three moods · just change where you land</p>
+            </div>
+          </div>
+          {!audioReady && (
+            <span className="hidden rounded-full bg-white/5 px-3 py-1 text-xs text-slate-400 ring-1 ring-white/10 sm:inline">Tap anywhere to enable sound</span>
+          )}
+        </header>
+
+        {/* Key picker */}
+        <section className="mb-4 rounded-2xl bg-[#12151c] p-3 ring-1 ring-white/10 sm:p-4">
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <span className="text-sm font-semibold text-slate-300">Pick a key as</span>
+            <div className="min-w-[240px] flex-1 sm:max-w-sm">
+              <Seg
+                small
+                value={pickBy}
+                onChange={setPickBy}
+                options={MODE_KEYS.map((k) => ({ v: k, l: MODES[k].suffix }))}
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-6 gap-1.5 sm:grid-cols-12">
+            {pickerRoots.map((r) => (
+              <button
+                key={r.pc}
+                onClick={() => pickRoot(r.pc)}
+                className="min-h-[42px] rounded-lg text-sm font-bold ring-1 transition active:scale-95"
+                style={
+                  r.selected
+                    ? { background: MODES[pickBy].color, color: "#0b0b0f", boxShadow: `0 0 14px ${MODES[pickBy].color}88` }
+                    : { background: "rgba(255,255,255,0.04)", color: "#cbd5e1", borderColor: "transparent" }
+                }
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {/* Companion cards */}
+        <section className="mb-3 grid grid-cols-3 gap-2 sm:gap-3">
+          {MODE_KEYS.map((mk) => {
+            const m = MODES[mk];
+            const rp = rootOf(mk);
+            const active = shownMode === mk;
+            const triad = [rp, mod12(rp + m.steps[2]), mod12(rp + 7)].map((p) => fmt(nameOf[p]));
+            return (
+              <button
+                key={mk}
+                onClick={() => setActiveMode(mk)}
+                className="relative overflow-hidden rounded-2xl p-2.5 text-left transition active:scale-[0.98] sm:p-4"
+                style={{
+                  background: active ? `linear-gradient(160deg, ${m.color}30, #12151c 70%)` : "#12151c",
+                  boxShadow: active ? `0 0 0 2px ${m.color}, 0 8px 30px -8px ${m.color}88` : "0 0 0 1px rgba(255,255,255,0.08)",
+                }}
+              >
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="rounded-md px-1.5 py-0.5 text-[11px] font-black sm:text-xs" style={{ background: m.color, color: "#0b0b0f" }}>
+                    {m.roman}
+                  </span>
+                  {active && <span className="h-2 w-2 animate-pulse rounded-full" style={{ background: m.color }} />}
+                </div>
+                <div className="text-[11px] font-semibold text-slate-400 sm:text-xs">{m.title}</div>
+                <div className="text-base font-extrabold leading-tight sm:text-2xl" style={{ color: active ? m.color : "#f1f5f9" }}>
+                  {keyName(mk)}
+                </div>
+                <div className="mt-1 hidden text-xs text-slate-400 sm:block">{m.vibe}</div>
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {m.steps.map((st) => {
+                    const iv = INTERVAL[st];
+                    const sig = iv === m.signature;
+                    return (
+                      <span
+                        key={st}
+                        className="rounded px-1 text-[10px] font-bold sm:text-xs"
+                        style={sig ? { background: m.color, color: "#0b0b0f" } : { color: "#94a3b8" }}
+                      >
+                        {fmt(iv)}
+                      </span>
+                    );
+                  })}
+                </div>
+                <div className="mt-1.5 text-[10px] text-slate-400 sm:text-xs">
+                  Home chord <span className="font-bold text-slate-200">{triad.join(" · ")}</span>
+                </div>
+                <div className="mt-0.5 hidden text-[11px] sm:block" style={{ color: m.color }}>{m.sigText}</div>
+              </button>
+            );
+          })}
+        </section>
+
+        {/* Shared notes strip */}
+        <section className="mb-3 flex flex-wrap items-center gap-1.5 rounded-xl bg-[#12151c] px-3 py-2 ring-1 ring-white/10">
+          <span className="mr-1 text-xs font-semibold text-slate-400">Same 7 notes, starting from home:</span>
+          {shownRotation.map((n, i) => (
+            <span
+              key={n.pc}
+              className="rounded-md px-2 py-0.5 text-sm font-bold"
+              style={i === 0 ? { background: M.color, color: "#0b0b0f" } : { background: "rgba(255,255,255,0.06)" }}
+            >
+              {fmt(n.name)}
+              <span className="ml-1 text-[10px] font-semibold opacity-70">{fmt(INTERVAL[MODES[shownMode].steps[i]])}</span>
+            </span>
+          ))}
+        </section>
+
+        {/* Fretboard controls */}
+        <section className="mb-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <Seg
+            small
+            value={labelMode}
+            onChange={setLabelMode}
+            options={[{ v: "notes", l: "Notes" }, { v: "intervals", l: "Intervals" }, { v: "fingers", l: "Fingers" }]}
+          />
+          <Seg
+            small
+            value={orientation}
+            onChange={setOrientation}
+            options={[
+              { v: "h", l: "Horizontal", icon: <RectangleHorizontal size={14} /> },
+              { v: "v", l: "Vertical", icon: <RectangleVertical size={14} /> },
+            ]}
+          />
+          <div className="flex items-center gap-2">
+            <span className="pl-1 text-xs font-semibold text-slate-400">Box</span>
+            <div className="flex-1">
+              <Seg
+                small
+                value={box}
+                onChange={setBox}
+                options={[{ v: 0, l: "All" }, ...[1, 2, 3, 4, 5].map((b) => ({ v: b, l: String(b) }))]}
+              />
+            </div>
+          </div>
+          <button
+            onClick={() => setAllRoots((v) => !v)}
+            className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-3 text-xs font-semibold ring-1 transition"
+            style={allRoots ? { background: "rgba(255,255,255,0.12)", color: "#fff", borderColor: "#fff" } : { background: "rgba(255,255,255,0.04)", color: "#cbd5e1" }}
+          >
+            <Crosshair size={15} />
+            Show all 3 roots together
+            <span className="flex gap-1">
+              {MODE_KEYS.map((k) => (
+                <span key={k} className="h-2.5 w-2.5 rounded-full" style={{ background: MODES[k].color }} />
+              ))}
+            </span>
+          </button>
+        </section>
+        {labelMode === "fingers" && !box && (
+          <p className="mb-2 text-xs text-slate-400">Pick a Box (1–5) to see which finger plays each note.</p>
+        )}
+
+        {/* Feel banner */}
+        <div className="mb-2 min-h-[28px] text-sm">
+          {feelMode ? (
+            <span className="inline-flex items-center gap-2 rounded-full px-3 py-1 font-semibold" style={{ background: `${MODES[feelMode].color}22`, color: MODES[feelMode].color }}>
+              <Waves size={15} /> Now: {keyName(feelMode)} — land on {fmt(MODES[feelMode].steps[2] === 4 ? "1 · 3 · 5" : "1 · b3 · 5")} (pulsing)
+            </span>
+          ) : (
+            <span className="text-xs text-slate-500">Tap any fret to hear it. Glowing node = home ({fmt(nameOf[rootPc])}); outlined = home chord notes.</span>
+          )}
+        </div>
+
+        {/* Fretboard */}
+        <Fretboard orientation={orientation} renderNode={renderNode} onTap={tap} range={range} color={M.color} />
+
+        {/* Listen & follow along */}
+        <section className="mt-4 rounded-2xl bg-[#12151c] p-3 ring-1 ring-white/10 sm:p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-extrabold">Listen &amp; follow along</h2>
+            <div className="flex gap-2">
+              <Toggle on={slow} onClick={() => setSlow((v) => !v)} icon={<Gauge size={15} />} label="Slow-mo 0.7×" />
+              <Toggle
+                on={stepMode}
+                onClick={() => { stopAll(); setStepMode((v) => !v); }}
+                icon={<Footprints size={15} />}
+                label="Step-through"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <ActionBtn color={M.color} active={nowPlaying === "scale"} onClick={nowPlaying === "scale" ? stopAll : playScale} icon={<Route size={18} />}
+              title="Play scale & highlight path" sub={`${keyName(activeMode)} up & down${box ? ` in Box ${box}` : ""}`} />
+            <ActionBtn color="#e2e8f0" active={nowPlaying === "feel"} onClick={nowPlaying === "feel" ? stopAll : playFeel} icon={<Waves size={18} />}
+              title="Play feel comparison" sub={`Same notes over ${MODE_KEYS.map((k) => fmt(scale[MODES[k].degree].name) + (k === "major" ? "" : "m")).join(" → ")}`} />
+            <ActionBtn color={M.color} active={nowPlaying === "lick"} onClick={nowPlaying === "lick" ? stopAll : stepMode ? () => stepLick(1) : playLick} icon={<Sparkles size={18} />}
+              title="Play improv lick" sub={`${lick.name} · ${MODES[activeMode].suffix}`} />
+          </div>
+
+          {/* Lick strip */}
+          <div className="mt-3 rounded-xl bg-black/30 p-3 ring-1 ring-white/5">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-400">
+                Lick for <span style={{ color: MODES[activeMode].color }}>{keyName(activeMode)}</span> — copy it note by note
+              </span>
+              {busy && (
+                <button onClick={stopAll} className="flex min-h-[36px] items-center gap-1 rounded-lg bg-white/10 px-3 text-xs font-bold">
+                  <Square size={12} fill="currentColor" /> Stop
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {stepMode && (
+                <button onClick={() => stepLick(-1)} className="grid h-11 w-11 place-items-center rounded-xl bg-white/10 active:scale-95" aria-label="Previous note">
+                  <ChevronLeft size={20} />
+                </button>
+              )}
+              {lick.notes.map((n, i) => {
+                const iv = INTERVAL[mod12(n.semi)];
+                const on = i === lickIdx;
+                const sig = iv === MODES[activeMode].signature;
+                return (
+                  <div
+                    key={i}
+                    className="flex min-w-[42px] flex-col items-center rounded-lg px-2 py-1 transition"
+                    style={{
+                      background: on ? MODES[activeMode].color : "rgba(255,255,255,0.05)",
+                      color: on ? "#0b0b0f" : "#e2e8f0",
+                      boxShadow: sig && !on ? `inset 0 0 0 1.5px ${MODES[activeMode].color}` : "none",
+                      transform: on ? "translateY(-2px)" : "none",
+                    }}
+                  >
+                    <span className="text-sm font-extrabold">{fmt(nameOf[n.midi % 12])}</span>
+                    <span className="text-[10px] font-semibold opacity-75">{fmt(iv)}</span>
+                    <span className="text-[9px] opacity-60">{STRINGS[n.s].name}{n.f}</span>
+                  </div>
+                );
+              })}
+              {stepMode && (
+                <button onClick={() => stepLick(1)} className="grid h-11 w-11 place-items-center rounded-xl active:scale-95" style={{ background: MODES[activeMode].color, color: "#0b0b0f" }} aria-label="Next note">
+                  <ChevronRight size={20} />
+                </button>
+              )}
+            </div>
+            <p className="mt-2 text-[11px] text-slate-500">
+              Under each note: string + fret (e.g. A5 = A string, 5th fret). Outlined notes are this mood's signature sound.
+            </p>
+          </div>
+        </section>
+
+        <p className="mt-4 text-center text-[11px] text-slate-500">
+          iPhone: if you hear nothing, turn off the silent switch and tap once more.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/* =========================================================================
+   FRETBOARD
+   ========================================================================= */
+function Fretboard({ orientation, renderNode, onTap, range, color }) {
+  const H = orientation === "h";
+  const stringOrder = H ? [5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5];
+  const wood = {
+    backgroundColor: "#2b1810",
+    backgroundImage:
+      "repeating-linear-gradient(" + (H ? "0deg" : "90deg") + ", rgba(0,0,0,0.12) 0 2px, transparent 2px 7px), linear-gradient(" + (H ? "180deg" : "90deg") + ", #3a2215, #24130b 55%, #321d12)",
+  };
+
+  return (
+    <div className={`rounded-2xl bg-[#0f1117] p-2 ring-1 ring-white/10 sm:p-3 ${H ? "overflow-x-auto" : ""}`} style={{ WebkitOverflowScrolling: "touch" }}>
+      {/* String names */}
+      <div className={H ? "flex" : "flex flex-col"}>
+        <div className={H ? "flex min-w-[700px] w-full" : "flex w-full flex-col"}>
+          {H && (
+            <div className="flex w-5 shrink-0 flex-col pr-1">
+              {stringOrder.map((s) => (
+                <div key={s} className="flex h-10 items-center justify-end text-[10px] font-bold text-slate-500">{STRINGS[s].name}</div>
+              ))}
+            </div>
+          )}
+          {!H && (
+            <div className="flex pl-6">
+              {stringOrder.map((s) => (
+                <div key={s} className="flex-1 pb-1 text-center text-[10px] font-bold text-slate-500">{STRINGS[s].name}</div>
+              ))}
+            </div>
+          )}
+          {FRETS.map((f) => {
+            const inRange = range && f >= range[0] && f <= range[1];
+            const grow = f === 0 ? 0 : Math.pow(0.965, f);
+            const outer = H
+              ? { flex: f === 0 ? "0 0 42px" : `${grow} 1 0`, minWidth: f === 0 ? 42 : 40 }
+              : { height: f === 0 ? 40 : Math.round(50 * Math.pow(0.975, f)) };
+            const fretLine = f === 0 ? "6px solid #e9e1cb" : "2px solid #a9adb5";
+            const woodStyle = {
+              ...(f === 0 ? { background: "#15171d" } : wood),
+              ...(H ? { borderRight: fretLine } : { borderBottom: fretLine }),
+              boxShadow: inRange ? `inset 0 0 0 999px ${color}1f` : "none",
+            };
+            return (
+              <div key={f} className={`flex ${H ? "flex-col" : "flex-row"}`} style={outer}>
+                {!H && (
+                  <div className="flex w-6 shrink-0 items-center justify-center text-[10px] font-bold" style={{ color: inRange ? color : "#64748b" }}>{f}</div>
+                )}
+                <div className={`relative flex flex-1 ${H ? "flex-col" : "flex-row"}`} style={woodStyle}>
+                  {/* inlays */}
+                  {SINGLE_DOTS.includes(f) && <Inlay H={H} pos={50} />}
+                  {f === 12 && (<><Inlay H={H} pos={33.3} /><Inlay H={H} pos={66.7} /></>)}
+                  {stringOrder.map((s) => (
+                    <div
+                      key={s}
+                      onClick={() => onTap(s, f)}
+                      className="relative flex cursor-pointer select-none items-center justify-center"
+                      style={{ flex: H ? "0 0 40px" : "1 1 0%", touchAction: "manipulation", WebkitTapHighlightColor: "transparent" }}
+                    >
+                      <span
+                        className="pointer-events-none absolute"
+                        style={
+                          H
+                            ? { left: 0, right: 0, top: "50%", height: STRINGS[s].thick, marginTop: -STRINGS[s].thick / 2, background: STRINGS[s].wound ? "linear-gradient(#e7c98f,#9c7a45)" : "linear-gradient(#f4f6f8,#9aa1aa)", opacity: f === 0 ? 0.55 : 0.95 }
+                            : { top: 0, bottom: 0, left: "50%", width: STRINGS[s].thick, marginLeft: -STRINGS[s].thick / 2, background: STRINGS[s].wound ? "linear-gradient(90deg,#e7c98f,#9c7a45)" : "linear-gradient(90deg,#f4f6f8,#9aa1aa)", opacity: f === 0 ? 0.55 : 0.95 }
+                        }
+                      />
+                      {renderNode(s, f)}
+                    </div>
+                  ))}
+                </div>
+                {H && (
+                  <div className="pt-1 text-center text-[10px] font-bold" style={{ color: inRange ? color : "#64748b" }}>{f}</div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Inlay({ H, pos }) {
+  return (
+    <span
+      className="pointer-events-none absolute h-3.5 w-3.5 rounded-full"
+      style={{
+        ...(H ? { top: `${pos}%`, left: "50%" } : { left: `${pos}%`, top: "50%" }),
+        transform: "translate(-50%,-50%)",
+        background: "radial-gradient(circle at 35% 30%, #ffffff, #e8e4f0 40%, #b9c6d6 75%, #9fb0c4)",
+        boxShadow: "0 0 6px rgba(255,255,255,0.25)",
+        opacity: 0.85,
+      }}
+    />
+  );
+}
+
+function Toggle({ on, onClick, icon, label }) {
+  return (
+    <button
+      onClick={onClick}
+      className={`flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 text-xs font-bold ring-1 transition ${on ? "bg-white text-slate-900 ring-white" : "bg-white/5 text-slate-300 ring-white/10"}`}
+    >
+      {icon}
+      {label}
+    </button>
+  );
+}
+
+function ActionBtn({ color, active, onClick, icon, title, sub }) {
+  return (
+    <button
+      onClick={onClick}
+      className="flex min-h-[64px] items-center gap-3 rounded-xl p-3 text-left ring-1 transition active:scale-[0.98]"
+      style={{
+        background: active ? `${color}26` : "rgba(255,255,255,0.04)",
+        boxShadow: active ? `0 0 0 1.5px ${color}` : "none",
+        borderColor: "transparent",
+      }}
+    >
+      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full" style={{ background: color, color: "#0b0b0f" }}>
+        {active ? <Square size={14} fill="currentColor" /> : icon}
+      </span>
+      <span className="min-w-0">
+        <span className="block text-sm font-extrabold">{title}</span>
+        <span className="block truncate text-xs text-slate-400">{sub}</span>
+      </span>
+      {!active && <Play size={14} className="ml-auto shrink-0 text-slate-500" />}
+    </button>
+  );
+}
+
+const CSS = `
+.stm-node{position:relative;display:grid;place-items:center;width:28px;height:28px;border-radius:9999px;border:2px solid;font-size:11px;font-weight:800;line-height:1;pointer-events:none;transition:transform .14s ease, background .14s ease, opacity .2s ease, box-shadow .14s ease;}
+.stm-target{animation:stm-pulse 1s ease-in-out infinite;}
+@keyframes stm-pulse{0%,100%{box-shadow:0 0 0 2px var(--glow),0 0 6px var(--glow)}50%{box-shadow:0 0 0 5px var(--glow),0 0 22px var(--glow)}}
+.stm-ripple{position:absolute;left:50%;top:50%;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:9999px;border:2px solid;pointer-events:none;animation:stm-ripple .6s ease-out forwards;z-index:6}
+@keyframes stm-ripple{from{transform:scale(.8);opacity:1}to{transform:scale(2.4);opacity:0}}
+.stm-ghost{position:relative;z-index:3;font-size:10px;font-weight:700;color:#e2e8f0;background:rgba(0,0,0,.6);border-radius:6px;padding:1px 4px;pointer-events:none}
+@media (prefers-reduced-motion:reduce){.stm-target,.stm-ripple{animation:none}}
+`;
