@@ -5,7 +5,8 @@
 html,
 body {
   margin: 0;
-  background: #0b0d12;
+  background: #080b12;
+  color: #f1f5f9;
   overflow-x: hidden;
   -webkit-text-size-adjust: 100%;
 }
